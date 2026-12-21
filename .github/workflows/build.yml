@@ -1,0 +1,231 @@
+name: Real King do zero
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - name: Criar o projeto
+        run: |
+          P=app/src/main/java/com/realking/app
+          mkdir -p $P
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven { url 'https://jitpack.io' } } }
+          include ':app'
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.realking.app'
+            compileSdk 35
+            defaultConfig { applicationId 'com.realking.app'; minSdk 30; targetSdk 35; versionCode 1; versionName '0.1' }
+            compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+            packaging { resources { excludes += 'META-INF/**' } }
+          }
+          dependencies {
+            implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
+            implementation 'org.conscrypt:conscrypt-android:2.5.3'
+            implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+            <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+            <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application android:label="Real King" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <receiver android:name=".PairReceiver" android:exported="false"/>
+            </application>
+          </manifest>
+          EOF
+          cat > $P/Adb.java <<'EOF'
+          package com.realking.app;
+          import android.content.Context;
+          import android.os.Build;
+          import io.github.muntashirakon.adb.AbsAdbConnectionManager;
+          import java.io.*;
+          import java.math.BigInteger;
+          import java.nio.file.Files;
+          import java.security.*;
+          import java.security.cert.*;
+          import java.security.spec.PKCS8EncodedKeySpec;
+          import java.util.Date;
+          import org.bouncycastle.asn1.x500.X500Name;
+          import org.bouncycastle.cert.jcajce.*;
+          import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+
+          public class Adb extends AbsAdbConnectionManager {
+            private static Adb instance;
+            private PrivateKey key;
+            private java.security.cert.Certificate cert;
+
+            static synchronized Adb get(Context c) throws Exception {
+              if (instance == null) instance = new Adb(c.getApplicationContext());
+              return instance;
+            }
+            private Adb(Context c) throws Exception {
+              setApi(Build.VERSION.SDK_INT);
+              File k = new File(c.getFilesDir(), "adb.key"), x = new File(c.getFilesDir(), "adb.crt");
+              if (!k.exists() || !x.exists()) {
+                KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+                g.initialize(2048);
+                KeyPair p = g.generateKeyPair();
+                X500Name n = new X500Name("CN=RealKing");
+                long now = System.currentTimeMillis();
+                byte[] der = new JcaX509v3CertificateBuilder(n, BigInteger.valueOf(now), new Date(now - 86400000L),
+                    new Date(now + 315360000000L), n, p.getPublic())
+                    .build(new JcaContentSignerBuilder("SHA256withRSA").build(p.getPrivate())).getEncoded();
+                Files.write(k.toPath(), p.getPrivate().getEncoded());
+                Files.write(x.toPath(), der);
+              }
+              key = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(Files.readAllBytes(k.toPath())));
+              cert = CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(Files.readAllBytes(x.toPath())));
+            }
+            @Override protected PrivateKey getPrivateKey() { return key; }
+            @Override protected java.security.cert.Certificate getCertificate() { return cert; }
+            @Override protected String getDeviceName() { return "Real King"; }
+          }
+          EOF
+          cat > $P/PairReceiver.java <<'EOF'
+          package com.realking.app;
+          import android.app.*;
+          import android.content.*;
+          import android.net.nsd.*;
+          import android.os.Bundle;
+          import java.util.concurrent.*;
+
+          public class PairReceiver extends BroadcastReceiver {
+            static void notify(Context c, String text, boolean ask) {
+              NotificationManager nm = c.getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("pair", "Pareamento", NotificationManager.IMPORTANCE_HIGH));
+              Notification.Builder b = new Notification.Builder(c, "pair")
+                  .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).setContentTitle("Real King").setContentText(text);
+              if (ask) {
+                PendingIntent pi = PendingIntent.getBroadcast(c, 0, new Intent(c, PairReceiver.class),
+                    PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                b.addAction(new Notification.Action.Builder(null, "Digitar código", pi)
+                    .addRemoteInput(new RemoteInput.Builder("code").setLabel("6 números").build()).build());
+              }
+              nm.notify(1, b.build());
+            }
+            @Override public void onReceive(Context c, Intent i) {
+              Bundle r = RemoteInput.getResultsFromIntent(i);
+              if (r == null) return;
+              String code = String.valueOf(r.getCharSequence("code")).trim();
+              PendingResult result = goAsync();
+              notify(c, "Pareando...", false);
+              new Thread(() -> {
+                try {
+                  int port = findPort(c);
+                  if (port == 0) notify(c, "Deixe a tela do código aberta e tente de novo", true);
+                  else if (Adb.get(c).pair("127.0.0.1", port, code)) notify(c, "Pareado! Volte ao app e toque em Conectar", false);
+                  else notify(c, "Não pareou. Tente de novo", true);
+                } catch (Throwable e) {
+                  notify(c, "Erro: " + e.getMessage(), true);
+                } finally { result.finish(); }
+              }).start();
+            }
+            private int findPort(Context c) throws Exception {
+              NsdManager nsd = c.getSystemService(NsdManager.class);
+              LinkedBlockingQueue<Integer> found = new LinkedBlockingQueue<>();
+              NsdManager.DiscoveryListener l = new NsdManager.DiscoveryListener() {
+                public void onServiceFound(NsdServiceInfo s) {
+                  nsd.resolveService(s, new NsdManager.ResolveListener() {
+                    public void onServiceResolved(NsdServiceInfo x) { found.add(x.getPort()); }
+                    public void onResolveFailed(NsdServiceInfo x, int e) {}
+                  });
+                }
+                public void onServiceLost(NsdServiceInfo s) {}
+                public void onDiscoveryStarted(String t) {}
+                public void onDiscoveryStopped(String t) {}
+                public void onStartDiscoveryFailed(String t, int e) {}
+                public void onStopDiscoveryFailed(String t, int e) {}
+              };
+              nsd.discoverServices("_adb-tls-pairing._tcp", NsdManager.PROTOCOL_DNS_SD, l);
+              try {
+                Integer p = found.poll(6, TimeUnit.SECONDS);
+                return p == null ? 0 : p;
+              } finally { nsd.stopServiceDiscovery(l); }
+            }
+          }
+          EOF
+          cat > $P/MainActivity.java <<'EOF'
+          package com.realking.app;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            private TextView status;
+            private LinearLayout root;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setGravity(Gravity.CENTER);
+              root.setBackgroundColor(Color.BLACK);
+              root.setPadding(60, 60, 60, 60);
+              text("REAL KING", 32, Color.WHITE);
+              status = text("Desconectado", 20, Color.LTGRAY);
+              button("1. Parear", () -> {
+                PairReceiver.notify(this, "Abra Depuração sem fio > Parear com código", true);
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+              });
+              button("2. Conectar", this::connect);
+              setContentView(root);
+            }
+            private TextView text(String s, int size, int color) {
+              TextView t = new TextView(this);
+              t.setText(s); t.setTextSize(size); t.setTextColor(color);
+              t.setGravity(Gravity.CENTER); t.setPadding(0, 20, 0, 20);
+              root.addView(t);
+              return t;
+            }
+            private void button(String s, Runnable action) {
+              Button t = new Button(this);
+              t.setText(s); t.setTextColor(Color.WHITE);
+              t.setBackgroundColor(Color.rgb(225, 29, 42));
+              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+              p.topMargin = 30;
+              t.setOnClickListener(v -> action.run());
+              root.addView(t, p);
+            }
+            private void connect() {
+              status.setText("Conectando...");
+              new Thread(() -> {
+                String msg;
+                try {
+                  Adb adb = Adb.get(this);
+                  if (!adb.isConnected()) adb.connectTls(getApplicationContext(), 10000);
+                  msg = adb.isConnected() ? "Conectado" : "Não conectou";
+                } catch (Throwable e) {
+                  msg = "Erro: " + e.getClass().getSimpleName() + " " + e.getMessage();
+                }
+                String m = msg;
+                runOnUiThread(() -> status.setText(m));
+              }).start();
+            }
+          }
+          EOF
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: RealKing-zero, path: app/build/outputs/apk/debug/*.apk}
