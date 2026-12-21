@@ -171,9 +171,11 @@ jobs:
           import android.provider.Settings;
           import android.view.Gravity;
           import android.widget.*;
+          import java.io.*;
+          import java.util.*;
 
           public class MainActivity extends Activity {
-            private TextView status;
+            private TextView status, log;
             private LinearLayout root;
 
             @Override protected void onCreate(Bundle b) {
@@ -191,6 +193,8 @@ jobs:
                 startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
               });
               button("2. Conectar", this::connect);
+              button("3. Testar teclado e mouse", this::listen);
+              log = text("", 16, Color.WHITE);
               setContentView(root);
             }
             private TextView text(String s, int size, int color) {
@@ -209,6 +213,44 @@ jobs:
               t.setOnClickListener(v -> action.run());
               root.addView(t, p);
             }
+            private void listen() {
+              new Thread(() -> {
+                try {
+                  Adb adb = Adb.get(this);
+                  if (!adb.isConnected()) { show("Conecte primeiro (botão 2)"); return; }
+                  show("Mexa o mouse e aperte teclas...");
+                  InputStream in = adb.openStream("shell:getevent -lt").openInputStream();
+                  BufferedReader r = new BufferedReader(new InputStreamReader(in));
+                  ArrayDeque<String> last = new ArrayDeque<>();
+                  int dx = 0, dy = 0;
+                  long t = 0;
+                  String line;
+                  while ((line = r.readLine()) != null) {
+                    String[] p = line.trim().split("\\s+");
+                    int i = -1;
+                    for (int k = 0; k < p.length; k++) if (p[k].startsWith("EV_")) { i = k; break; }
+                    if (i < 0 || p.length < i + 3) continue;
+                    String type = p[i], code = p[i + 1], val = p[i + 2];
+                    if (type.equals("EV_KEY") && (val.equals("DOWN") || val.equals("UP"))) {
+                      last.addFirst(code + " " + val);
+                      if (last.size() > 8) last.removeLast();
+                    } else if (type.equals("EV_REL") && (code.equals("REL_X") || code.equals("REL_Y"))) {
+                      int v = (int) Long.parseLong(val, 16);
+                      if (code.equals("REL_X")) dx += v; else dy += v;
+                    } else continue;
+                    long now = System.currentTimeMillis();
+                    if (now - t > 100) {
+                      t = now;
+                      show("Mouse: x=" + dx + "  y=" + dy + "\n\n" + String.join("\n", last));
+                    }
+                  }
+                  show("Parou de receber eventos");
+                } catch (Throwable e) {
+                  show("Erro: " + e.getClass().getSimpleName() + " " + e.getMessage());
+                }
+              }).start();
+            }
+            private void show(String m) { runOnUiThread(() -> log.setText(m)); }
             private void connect() {
               status.setText("Conectando...");
               new Thread(() -> {
